@@ -49,3 +49,8 @@ th { background: #f1f5f9; }
 .inline-form { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .panel-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
 .panel-header h3 { margin: 0; }
+.report-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-top: 12px; }
+.stat-box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 12px; }
+.stat-label { color: #64748b; font-size: 13px; margin-bottom: 4px; }
+.stat-value { font-size: 20px; font-weight: 700; color: #0f766e; }
+.sub-text { color: #64748b; font-size: 12px; }

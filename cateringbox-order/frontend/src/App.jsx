@@ -3,6 +3,8 @@ import {
   changeOrderQuantity,
   confirmOrder,
   createOrder,
+  deliverOrder,
+  fetchDailyReport,
   fetchHealth,
   fetchMenuItems,
   fetchOrderDetail,
@@ -35,19 +37,40 @@ export default function App() {
   const [selectedDetail, setSelectedDetail] = useState(null);
   const [quantityTarget, setQuantityTarget] = useState(null);
   const [newQuantityInput, setNewQuantityInput] = useState("");
+  const [deliverTarget, setDeliverTarget] = useState(null);
+  const [lateMinutesInput, setLateMinutesInput] = useState("0");
+  const [reportDate, setReportDate] = useState("");
+  const [dailyReport, setDailyReport] = useState(null);
+
+  async function loadReport(targetDate) {
+    if (!targetDate) return;
+    try {
+      const data = await fetchDailyReport(targetDate);
+      setDailyReport(data);
+    } catch (err) {
+      setBanner({ type: "err", text: err.message });
+    }
+  }
 
   async function refreshList(nextFilters = filters) {
     try {
       const [healthData, ordersData] = await Promise.all([fetchHealth(), fetchOrders(nextFilters)]);
       setToday(healthData.today);
       setOrders(ordersData.orders);
+      return healthData.today;
     } catch (err) {
       setBanner({ type: "err", text: err.message });
+      return null;
     }
   }
 
   useEffect(() => {
-    refreshList();
+    refreshList().then((sysToday) => {
+      if (sysToday) {
+        setReportDate(sysToday);
+        loadReport(sysToday);
+      }
+    });
     fetchMenuItems()
       .then((data) => setMenuItems(data.menuItems))
       .catch((err) => setBanner({ type: "err", text: err.message }));
@@ -89,6 +112,7 @@ export default function App() {
   }
 
   function openIncreaseForm(order) {
+    setDeliverTarget(null);
     setQuantityTarget(order);
     setNewQuantityInput(String(order.quantity + 5));
   }
@@ -109,6 +133,42 @@ export default function App() {
     } catch (err) {
       setBanner({ type: "err", text: err.message });
     }
+  }
+
+  function openDeliverForm(order) {
+    setQuantityTarget(null);
+    setDeliverTarget(order);
+    setLateMinutesInput("0");
+  }
+
+  async function handleDeliverSubmit(event) {
+    event.preventDefault();
+    if (!deliverTarget) return;
+    try {
+      const data = await deliverOrder(deliverTarget.id, lateMinutesInput);
+      const delivered = data.order;
+      setBanner({
+        type: "ok",
+        text: `Đã giao đơn #${delivered.id} · Phí DV: ${money(delivered.serviceFee)} · VAT: ${money(delivered.vatAmount)} · Tổng: ${money(delivered.totalAmount)}`,
+      });
+      setDeliverTarget(null);
+      setLateMinutesInput("0");
+      await refreshList();
+      if (selectedDetail?.order?.id === delivered.id) {
+        const detail = await fetchOrderDetail(delivered.id);
+        setSelectedDetail(detail);
+      }
+      if (reportDate === delivered.deliveryDate) {
+        await loadReport(reportDate);
+      }
+    } catch (err) {
+      setBanner({ type: "err", text: err.message });
+    }
+  }
+
+  async function handleReportSubmit(event) {
+    event.preventDefault();
+    await loadReport(reportDate);
   }
 
   function changeFilter(field, value) {
@@ -173,16 +233,45 @@ export default function App() {
         </div>
       )}
 
+      {deliverTarget && (
+        <div className="card">
+          <h3>Giao đơn #{deliverTarget.id} — {deliverTarget.companyName}</h3>
+          <div className="meta">
+            Món: {deliverTarget.menuItem?.name} · Ngày giao: {deliverTarget.deliveryDate} · Tạm tính: {money(deliverTarget.baseAmount + deliverTarget.addedAmount)}
+          </div>
+          <form className="inline-form" onSubmit={handleDeliverSubmit}>
+            <label>
+              Số phút giao trễ{" "}
+              <input
+                type="number"
+                min="0"
+                value={lateMinutesInput}
+                onChange={(e) => setLateMinutesInput(e.target.value)}
+              />
+            </label>
+            <button type="submit">Xác nhận giao đơn</button>
+            <button type="button" className="secondary" onClick={() => setDeliverTarget(null)}>
+              Đóng
+            </button>
+          </form>
+        </div>
+      )}
+
       {selectedDetail && (
         <div className="card">
           <div className="panel-header">
-            <h3>Lịch sử tăng suất — Đơn #{selectedDetail.order.id} ({selectedDetail.order.companyName})</h3>
+            <h3>Chi tiết & Lịch sử tăng suất — Đơn #{selectedDetail.order.id} ({selectedDetail.order.companyName})</h3>
             <button type="button" className="secondary" onClick={() => setSelectedDetail(null)}>
               Đóng
             </button>
           </div>
           <div className="meta">
             Món: {selectedDetail.order.menuItem?.name} · Số suất hiện tại: {selectedDetail.order.quantity} · Số lần tăng: {selectedDetail.order.modifyCount}/2 · Tổng phí tăng suất: {money(selectedDetail.order.addedAmount)}
+            {selectedDetail.order.status === "DELIVERED" && (
+              <>
+                {" "}· Trễ: {selectedDetail.order.lateMinutes} phút · Phí DV: {money(selectedDetail.order.serviceFee)} · VAT: {money(selectedDetail.order.vatAmount)} · Tổng: {money(selectedDetail.order.totalAmount)}
+              </>
+            )}
           </div>
           {selectedDetail.history.length === 0 ? (
             <div>Chưa có bản ghi lịch sử tăng suất.</div>
@@ -235,7 +324,7 @@ export default function App() {
         <table>
           <thead>
             <tr>
-              <th>ID</th><th>Món</th><th>Công ty</th><th>Ngày giao</th><th>Số suất</th><th>Tiền suất + tăng suất</th><th>Trạng thái</th><th>Thao tác</th>
+              <th>ID</th><th>Món</th><th>Công ty</th><th>Ngày giao</th><th>Số suất</th><th>Tạm tính / Tổng tiền</th><th>Trạng thái</th><th>Thao tác</th>
             </tr>
           </thead>
           <tbody>
@@ -246,7 +335,14 @@ export default function App() {
                 <td>{order.companyName}</td>
                 <td>{order.deliveryDate}</td>
                 <td>{order.quantity}</td>
-                <td>{money(order.baseAmount + order.addedAmount)}</td>
+                <td>
+                  <div>{money(order.baseAmount + order.addedAmount)}</div>
+                  {order.status === "DELIVERED" && (
+                    <div className="sub-text">
+                      Tổng: {money(order.totalAmount)} (DV {money(order.serviceFee)}, VAT {money(order.vatAmount)})
+                    </div>
+                  )}
+                </td>
                 <td>{STATUS_LABELS[order.status] || order.status}</td>
                 <td className="actions-cell">
                   {order.status === "PENDING" && (
@@ -259,6 +355,11 @@ export default function App() {
                       Tăng suất
                     </button>
                   )}
+                  {order.status === "CONFIRMED" && (
+                    <button type="button" onClick={() => openDeliverForm(order)}>
+                      Giao đơn
+                    </button>
+                  )}
                   <button type="button" className="secondary" onClick={() => handleViewHistory(order.id)}>
                     Lịch sử
                   </button>
@@ -267,6 +368,43 @@ export default function App() {
             ))}
           </tbody>
         </table>
+      </div>
+
+      <div className="card">
+        <h3>Báo cáo theo ngày giao</h3>
+        <form className="inline-form" onSubmit={handleReportSubmit}>
+          <label>
+            Ngày báo cáo{" "}
+            <input
+              type="date"
+              value={reportDate}
+              onChange={(e) => setReportDate(e.target.value)}
+            />
+          </label>
+          <button type="submit">Xem báo cáo</button>
+        </form>
+        {dailyReport && (
+          <div className="report-grid">
+            <div className="stat-box">
+              <div className="stat-label">Số đơn đã giao ({dailyReport.date})</div>
+              <div className="stat-value">{dailyReport.deliveredOrders}</div>
+            </div>
+            <div className="stat-box">
+              <div className="stat-label">Tổng số suất đã giao</div>
+              <div className="stat-value">
+                {dailyReport.totalBoxes} / {dailyReport.totalDailyLimit}
+              </div>
+            </div>
+            <div className="stat-box">
+              <div className="stat-label">Tỷ lệ lấp đầy</div>
+              <div className="stat-value">{dailyReport.fillRate}%</div>
+            </div>
+            <div className="stat-box">
+              <div className="stat-label">Tổng doanh thu</div>
+              <div className="stat-value">{money(dailyReport.totalRevenue)}</div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

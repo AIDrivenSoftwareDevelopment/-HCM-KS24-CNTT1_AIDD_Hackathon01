@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 import com.cateringbox.dto.CreateOrderRequest;
+import com.cateringbox.dto.DailyReportResponse;
 import com.cateringbox.exception.ApiException;
 import com.cateringbox.model.MealOrder;
 import com.cateringbox.model.MenuItem;
@@ -254,5 +255,131 @@ class MealOrderServiceTest {
     when(mealOrderRepository.findById(999L)).thenReturn(Optional.empty());
     assertEquals(HttpStatus.NOT_FOUND,
         assertThrows(ApiException.class, () -> service.changeQuantity(999L, 20)).getStatus());
+  }
+
+  @Test
+  void changeQuantity_blocksTomorrowOrder_pastKitchenCutoff() {
+    MenuItem item3 = menu(3L, "Bun bo Hue", 55000, 40);
+    MealOrder tomorrowOrder = order(3L, item3, "2026-12-17", 25, OrderStatus.CONFIRMED);
+    when(mealOrderRepository.findById(3L)).thenReturn(Optional.of(tomorrowOrder));
+
+    ApiException ex = assertThrows(ApiException.class, () -> service.changeQuantity(3L, 30));
+    assertEquals(HttpStatus.CONFLICT, ex.getStatus());
+    assertTrue(ex.getMessage().toLowerCase().contains("cutoff"));
+    assertEquals(25, tomorrowOrder.getQuantity());
+    verify(mealOrderRepository, never()).save(any());
+  }
+
+  @Test
+  void deliveryFeeAndVatFormulas_matchAllSpecBoundaryCases() {
+    assertEquals(68000, MealOrderService.calculateServiceFee(1350000, 0));
+    assertEquals(113000, MealOrderService.calculateVatAmount(1350000, 68000));
+
+    assertEquals(62000, MealOrderService.calculateServiceFee(1224000, 0));
+
+    assertEquals(150000, MealOrderService.calculateServiceFee(3200000, 0));
+    assertEquals(268000, MealOrderService.calculateVatAmount(3200000, 150000));
+
+    assertEquals(68000, MealOrderService.calculateServiceFee(1350000, 29));
+    assertEquals(0, MealOrderService.calculateServiceFee(1350000, 30));
+    assertEquals(0, MealOrderService.calculateServiceFee(1350000, 40));
+
+    assertEquals(40, MealOrderService.calculateFillRate(100, 250));
+    assertEquals(38, MealOrderService.calculateFillRate(90, 240));
+  }
+
+  @Test
+  void deliverOrder_updatesAmounts_andBlocksSubsequentConfirmOrQuantityChange() {
+    MenuItem item1 = menu(1L, "Com ga xoi mo", 45000, 60);
+    MealOrder o1 = order(1L, item1, "2026-12-16", 30, OrderStatus.CONFIRMED);
+    when(mealOrderRepository.findById(1L)).thenReturn(Optional.of(o1));
+    when(mealOrderRepository.save(any(MealOrder.class))).thenAnswer(inv -> inv.getArgument(0));
+
+    MealOrder delivered = service.deliverOrder(1L, null);
+    assertEquals(OrderStatus.DELIVERED, delivered.getStatus());
+    assertEquals(0, delivered.getLateMinutes());
+    assertEquals(68000, delivered.getServiceFee());
+    assertEquals(113000, delivered.getVatAmount());
+    assertEquals(1531000, delivered.getTotalAmount());
+    assertEquals(LocalDate.parse("2026-12-16"), delivered.getDeliveredDate());
+
+    assertEquals(HttpStatus.CONFLICT,
+        assertThrows(ApiException.class, () -> service.confirmOrder(1L)).getStatus());
+    assertEquals(HttpStatus.CONFLICT,
+        assertThrows(ApiException.class, () -> service.changeQuantity(1L, 35)).getStatus());
+  }
+
+  @Test
+  void deliverOrder_appliesServiceFeeCapAndLateWaiver_andValidatesErrors() {
+    MenuItem premium = menu(99L, "Premium Bento", 100000, 50);
+    MealOrder bigOrder = order(100L, premium, "2026-12-16", 32, OrderStatus.CONFIRMED);
+    when(mealOrderRepository.findById(100L)).thenReturn(Optional.of(bigOrder));
+    when(mealOrderRepository.save(any(MealOrder.class))).thenAnswer(inv -> inv.getArgument(0));
+
+    MealOrder capped = service.deliverOrder(100L, 29);
+    assertEquals(150000, capped.getServiceFee());
+    assertEquals(268000, capped.getVatAmount());
+    assertEquals(3618000, capped.getTotalAmount());
+
+    MealOrder lateOrder = order(20L, premium, "2026-12-16", 11, OrderStatus.CONFIRMED);
+    when(mealOrderRepository.findById(20L)).thenReturn(Optional.of(lateOrder));
+    MealOrder waived = service.deliverOrder(20L, 30);
+    assertEquals(0, waived.getServiceFee());
+    assertEquals(88000, waived.getVatAmount());
+    assertEquals(1188000, waived.getTotalAmount());
+
+    assertEquals(HttpStatus.BAD_REQUEST,
+        assertThrows(ApiException.class, () -> service.deliverOrder(20L, -1)).getStatus());
+
+    MealOrder pendingToday = order(2L, premium, "2026-12-16", 10, OrderStatus.PENDING);
+    when(mealOrderRepository.findById(2L)).thenReturn(Optional.of(pendingToday));
+    assertEquals(HttpStatus.CONFLICT,
+        assertThrows(ApiException.class, () -> service.deliverOrder(2L, 0)).getStatus());
+
+    MealOrder tomorrowConfirmed = order(3L, premium, "2026-12-17", 10, OrderStatus.CONFIRMED);
+    when(mealOrderRepository.findById(3L)).thenReturn(Optional.of(tomorrowConfirmed));
+    assertEquals(HttpStatus.CONFLICT,
+        assertThrows(ApiException.class, () -> service.deliverOrder(3L, 0)).getStatus());
+
+    when(mealOrderRepository.findById(999L)).thenReturn(Optional.empty());
+    assertEquals(HttpStatus.NOT_FOUND,
+        assertThrows(ApiException.class, () -> service.deliverOrder(999L, 0)).getStatus());
+  }
+
+  @Test
+  void getDailyReport_computesMetricsAndValidatesDate() {
+    MenuItem m1 = menu(1L, "M1", 45000, 60);
+    MenuItem m2 = menu(2L, "M2", 50000, 50);
+    MenuItem m3 = menu(3L, "M3", 55000, 40);
+    MenuItem m4 = menu(4L, "M4", 40000, 30);
+    MenuItem m5 = menu(5L, "M5", 48000, 40);
+    MenuItem m6 = menu(6L, "M6", 52000, 30);
+
+    MealOrder o12 = order(12L, m1, "2026-12-15", 35, OrderStatus.DELIVERED);
+    o12.setTotalAmount(1786000);
+    MealOrder o13 = order(13L, m2, "2026-12-15", 28, OrderStatus.DELIVERED);
+    o13.setTotalAmount(1512000);
+    MealOrder o14 = order(14L, m3, "2026-12-15", 22, OrderStatus.DELIVERED);
+    o14.setTotalAmount(1360000);
+    MealOrder o16 = order(16L, m4, "2026-12-15", 15, OrderStatus.DELIVERED);
+    o16.setTotalAmount(680000);
+
+    when(mealOrderRepository.findByDeliveryDateAndStatusOrderByIdAsc(
+        LocalDate.parse("2026-12-15"), OrderStatus.DELIVERED))
+        .thenReturn(List.of(o12, o13, o14, o16));
+    when(menuItemRepository.findAllByOrderByIdAsc()).thenReturn(List.of(m1, m2, m3, m4, m5, m6));
+
+    DailyReportResponse report = service.getDailyReport("2026-12-15");
+    assertEquals("2026-12-15", report.getDate());
+    assertEquals(4, report.getDeliveredOrders());
+    assertEquals(100, report.getTotalBoxes());
+    assertEquals(250, report.getTotalDailyLimit());
+    assertEquals(40, report.getFillRate());
+    assertEquals(5338000, report.getTotalRevenue());
+
+    assertEquals(HttpStatus.BAD_REQUEST,
+        assertThrows(ApiException.class, () -> service.getDailyReport(null)).getStatus());
+    assertEquals(HttpStatus.BAD_REQUEST,
+        assertThrows(ApiException.class, () -> service.getDailyReport("2026-02-30")).getStatus());
   }
 }
